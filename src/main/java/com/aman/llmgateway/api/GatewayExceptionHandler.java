@@ -1,7 +1,10 @@
 package com.aman.llmgateway.api;
 
 import com.aman.llmgateway.api.dto.ApiError;
+import com.aman.llmgateway.execution.AllProvidersFailedException;
+import com.aman.llmgateway.execution.AttemptFailure;
 import com.aman.llmgateway.provider.ProviderException;
+import com.aman.llmgateway.routing.UnknownModelException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -15,6 +18,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -54,8 +59,63 @@ public class GatewayExceptionHandler {
         return ResponseEntity.badRequest().body(body);
     }
 
+    @ExceptionHandler(UnknownModelException.class)
+    ResponseEntity<ApiError> handleUnknownModel(UnknownModelException e) {
+        var body = new ApiError(new ApiError.Body(e.getMessage(), INVALID_REQUEST, "model", "model_not_found"));
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
+    }
+
+    /**
+     * The chain ran out without an answer. {@code x-gateway-attempts} says how many providers
+     * were tried, and the status reflects what went wrong:
+     * <ul>
+     *   <li>only one provider was called (no fallback configured): exactly as if that provider's
+     *       error had been returned directly, so 502, 504 or 503 with its {@code Retry-After}</li>
+     *   <li>every attempt timed out: 504</li>
+     *   <li>anything else: 503, the gateway's own unavailability, with the shortest
+     *       {@code Retry-After} any provider sent, and a message listing what each one did</li>
+     * </ul>
+     */
+    @ExceptionHandler(AllProvidersFailedException.class)
+    ResponseEntity<ApiError> handleAllProvidersFailed(AllProvidersFailedException e) {
+        List<AttemptFailure> failures = e.failures();
+        String attempts = String.valueOf(failures.size());
+
+        if (failures.size() == 1 && failures.getFirst().error() != null) {
+            return providerError(failures.getFirst().error(), attempts);
+        }
+
+        log.error("All providers failed: {}", e.getMessage());
+        String detail = failures.stream()
+                .map(AttemptFailure::describe)
+                .collect(Collectors.joining("; "));
+        boolean allTimedOut = failures.stream().allMatch(AttemptFailure::timedOut);
+
+        ResponseEntity.BodyBuilder response = ResponseEntity
+                .status(allTimedOut ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.SERVICE_UNAVAILABLE)
+                .header(ChatCompletionController.ATTEMPTS_HEADER, attempts);
+        shortestRetryAfter(failures).ifPresent(seconds ->
+                response.header(HttpHeaders.RETRY_AFTER, String.valueOf(seconds)));
+        return response.body(ApiError.of("No provider could serve this request. Attempts: " + detail,
+                API_ERROR, allTimedOut ? "all_providers_timed_out" : "all_providers_failed"));
+    }
+
+    /** The smallest {@code Retry-After} in seconds; HTTP-date values are ignored. */
+    private static Optional<Long> shortestRetryAfter(List<AttemptFailure> failures) {
+        return failures.stream()
+                .map(AttemptFailure::retryAfter)
+                .filter(value -> value != null && value.trim().matches("\\d+"))
+                .map(value -> Long.parseLong(value.trim()))
+                .min(Long::compare);
+    }
+
+    /** A request the provider rejected as invalid; the executor passes it straight through. */
     @ExceptionHandler(ProviderException.class)
     ResponseEntity<ApiError> handleProvider(ProviderException e) {
+        return providerError(e, null);
+    }
+
+    private ResponseEntity<ApiError> providerError(ProviderException e, String attempts) {
         String provider = e.provider();
         ResponseEntity.BodyBuilder response;
         ApiError body;
@@ -95,6 +155,9 @@ public class GatewayExceptionHandler {
                 body = ApiError.of("Provider '" + provider + "' failed: " + e.getMessage(), API_ERROR, "provider_error");
             }
             default -> throw new IllegalStateException("Unhandled kind " + e.kind());
+        }
+        if (attempts != null) {
+            response.header(ChatCompletionController.ATTEMPTS_HEADER, attempts);
         }
         return response.header(ChatCompletionController.PROVIDER_HEADER, provider).body(body);
     }

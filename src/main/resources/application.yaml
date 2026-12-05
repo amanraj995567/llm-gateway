@@ -11,13 +11,61 @@ server:
   port: 8080
 
 gateway:
+  # Used when the requested model is not an alias and has no provider/ prefix.
+  default-provider: openai
+  # Total budget for one client request, across every provider attempt and retry.
+  request-deadline: 90s
+
   providers:
-    # Any OpenAI-compatible API works here: OpenAI, Groq, Ollama, OpenRouter, ...
     openai:
+      type: openai
       base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
       api-key: ${OPENAI_API_KEY:}
-      connect-timeout: 2s
-      read-timeout: 60s
+      enabled: ${OPENAI_ENABLED:true}
+    anthropic:
+      type: anthropic
+      base-url: ${ANTHROPIC_BASE_URL:https://api.anthropic.com}
+      api-key: ${ANTHROPIC_API_KEY:}
+      enabled: ${ANTHROPIC_ENABLED:true}
+    gemini:
+      type: gemini
+      base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
+      api-key: ${GEMINI_API_KEY:}
+      enabled: ${GEMINI_ENABLED:true}
+    # Any OpenAI-compatible server works with type: openai. Off unless a base URL is given.
+    ollama:
+      type: openai
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434/v1}
+      enabled: ${OLLAMA_ENABLED:false}
+
+  # Model aliases: the client asks for "fast", the gateway tries these in order.
+  # A target whose provider is disabled is dropped at startup.
+  routes:
+    fast:
+      - openai/gpt-4o-mini
+      - gemini/gemini-2.0-flash
+      - anthropic/claude-haiku-4-5
+    smart:
+      - anthropic/claude-sonnet-4-5
+      - openai/gpt-4o
+      - gemini/gemini-2.5-pro
+    cheap:
+      - gemini/gemini-2.0-flash
+      - openai/gpt-4o-mini
+
+  resilience:
+    retry:
+      # 2 attempts = one retry, and only for transient failures (never 429 or 4xx).
+      max-attempts: 2
+      initial-backoff: 200ms
+      backoff-multiplier: 2.0
+      randomized-wait: 0.5
+    circuit-breaker:
+      failure-rate-threshold: 50
+      sliding-window-size: 20
+      minimum-number-of-calls: 10
+      wait-duration-in-open-state: 20s
+      permitted-calls-in-half-open: 3
 
 logging:
   pattern:

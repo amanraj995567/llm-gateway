@@ -1,6 +1,8 @@
 package com.aman.llmgateway.api;
 
 import com.sun.net.httpserver.HttpServer;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,9 +65,14 @@ class ChatCompletionIntegrationTest {
              "usage": {"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11}}
             """;
 
+    @Autowired
+    CircuitBreakerRegistry circuitBreakers;
+
     @BeforeEach
     void reset() {
         FAKE.reset();
+        // Breakers outlive a test, so failures from one test must not open a circuit for the next.
+        circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
     }
 
     private RestTestClient.ResponseSpec post(String body) {

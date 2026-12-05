@@ -2,8 +2,8 @@ package com.aman.llmgateway.api;
 
 import com.aman.llmgateway.api.dto.ChatCompletionRequest;
 import com.aman.llmgateway.api.dto.ChatCompletionResponse;
+import com.aman.llmgateway.execution.FallbackExecutor.ChatResult;
 import com.aman.llmgateway.service.ChatService;
-import com.aman.llmgateway.service.ChatService.ChatResult;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,7 +16,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1")
 public class ChatCompletionController {
 
+    /** Which provider actually served the response. */
     public static final String PROVIDER_HEADER = "x-gateway-provider";
+
+    /** Which of that provider's models was used (the alias stays in the body's {@code model} field). */
+    public static final String MODEL_HEADER = "x-gateway-model";
+
+    /** How many providers were tried, so a client can see when a fallback happened. */
+    public static final String ATTEMPTS_HEADER = "x-gateway-attempts";
 
     private final ChatService chatService;
 
@@ -33,6 +40,8 @@ public class ChatCompletionController {
         ChatResult result = chatService.complete(request);
         return ResponseEntity.ok()
                 .header(PROVIDER_HEADER, result.provider())
+                .header(MODEL_HEADER, result.model())
+                .header(ATTEMPTS_HEADER, String.valueOf(result.providersTried()))
                 .body(result.response());
     }
 }
